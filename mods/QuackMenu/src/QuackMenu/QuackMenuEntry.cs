@@ -16,6 +16,9 @@ namespace QuackMenu
         private static BossMenuScreen _menu;
         private static QuackMenuHook _hook;
         private static Dictionary<Keys, bool> _lastKeys = new Dictionary<Keys, bool>();
+        private static bool _hasCachedOpenKey;
+        private static string _cachedOpenKeyRaw;
+        private static Keys _cachedOpenKey = Keys.F1;
 
         public static void Inject(Game game)
         {
@@ -54,7 +57,7 @@ namespace QuackMenu
                 return;
             }
 
-            Keys openKey = ParseKey(_config.OpenMenuKey, Keys.F1);
+            var openKey = GetOpenMenuKey(_config.OpenMenuKey);
             bool now = IsKeyDown(openKey);
             bool was = _lastKeys.TryGetValue(openKey, out bool w) && w;
             _lastKeys[openKey] = now;
@@ -140,6 +143,17 @@ namespace QuackMenu
             {
                 Log("FindScreenManager failed: " + ex.Message);
             }
+        }
+
+        private static Keys GetOpenMenuKey(string raw)
+        {
+            if (!_hasCachedOpenKey || !string.Equals(raw, _cachedOpenKeyRaw, StringComparison.Ordinal))
+            {
+                _cachedOpenKeyRaw = raw;
+                _cachedOpenKey = ParseKey(raw, Keys.F1);
+                _hasCachedOpenKey = true;
+            }
+            return _cachedOpenKey;
         }
 
         private static bool IsKeyDown(Keys key)
