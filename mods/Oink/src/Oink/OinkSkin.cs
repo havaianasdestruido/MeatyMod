@@ -12,6 +12,7 @@ namespace Oink
         private static bool _stashed;
         private static object _originalOrig;
         private static bool _origStashed;
+        private static string _loggedLoadFailTexture;
 
         public static void Apply(Game game, object gameScreen, OinkConfig config)
         {
@@ -25,10 +26,15 @@ namespace Oink
                 try
                 {
                     _pig = game.Content.Load<Texture2D>(config.PigTexture);
+                    _loggedLoadFailTexture = null;
                 }
                 catch (Exception ex)
                 {
-                    OinkEntry.Log("Pig texture load failed: " + ex.Message);
+                    if (!string.Equals(_loggedLoadFailTexture, config.PigTexture, StringComparison.Ordinal))
+                    {
+                        _loggedLoadFailTexture = config.PigTexture;
+                        OinkEntry.Log("Pig texture load failed: " + ex.Message);
+                    }
                     return;
                 }
             }
@@ -47,8 +53,14 @@ namespace Oink
                 _origStashed = true;
             }
 
-            OinkReflect.SetField(gameScreen, "player1Texture", _pig);
-            OinkReflect.SetField(gameScreen, "player1TextureOrig", _pig);
+            if (!object.ReferenceEquals(current, _pig))
+            {
+                OinkReflect.SetField(gameScreen, "player1Texture", _pig);
+            }
+            if (!object.ReferenceEquals(currentOrig, _pig))
+            {
+                OinkReflect.SetField(gameScreen, "player1TextureOrig", _pig);
+            }
             if (!_appliedLogged)
             {
                 _appliedLogged = true;
