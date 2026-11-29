@@ -17,6 +17,16 @@ namespace Oink
         private static bool _enabled = true;
         private static Dictionary<Keys, bool> _lastKeys = new Dictionary<Keys, bool>();
         private static bool _hadScreen;
+        private static bool _loggedMissingScreenManager;
+        private static bool _hasCachedToggleKey;
+        private static string _cachedToggleKeyRaw;
+        private static Keys _cachedToggleKey = Keys.O;
+        private static bool _hasCachedPigSkin;
+        private static string _cachedPigSkinRaw;
+        private static bool _cachedPigSkin = true;
+        private static bool _hasCachedSpeed;
+        private static string _cachedSpeedRaw;
+        private static float _cachedSpeed = 1.35f;
 
         public static void Inject(Game game)
         {
@@ -56,7 +66,7 @@ namespace Oink
                 return;
             }
 
-            Keys toggleKey = ParseKey(_config.ToggleKey, Keys.O);
+            var toggleKey = GetToggleKey(_config.ToggleKey);
             bool now = IsKeyDown(toggleKey);
             bool was = _lastKeys.TryGetValue(toggleKey, out bool w) && w;
             _lastKeys[toggleKey] = now;
@@ -80,11 +90,11 @@ namespace Oink
             }
             if (_enabled)
             {
-                if (ParseBool(_config.PigSkin, true))
+                if (GetPigSkin(_config.PigSkin))
                 {
                     OinkSkin.Apply(_game, gameScreen, _config);
                 }
-                OinkSpeed.Apply(gameScreen, ParseFloat(_config.SpeedMultiplier, 1.35f));
+                OinkSpeed.Apply(gameScreen, GetSpeedMultiplier(_config.SpeedMultiplier));
             }
             else
             {
@@ -102,20 +112,60 @@ namespace Oink
         {
             try
             {
-                foreach (var c in game.Components)
+                var components = game.Components;
+                for (var i = 0; i < components.Count; i++)
                 {
-                    if (c != null && c.GetType().FullName == "Blood.ScreenManager")
+                    var c = components[i];
+                    if (c != null && string.Equals(c.GetType().FullName, "Blood.ScreenManager", StringComparison.Ordinal))
                     {
                         _screenManager = c;
+                        _loggedMissingScreenManager = false;
                         return;
                     }
                 }
-                Log("ScreenManager not found in Components.");
+                if (!_loggedMissingScreenManager)
+                {
+                    _loggedMissingScreenManager = true;
+                    Log("ScreenManager not found in Components.");
+                }
             }
             catch (Exception ex)
             {
                 Log("FindScreenManager failed: " + ex.Message);
             }
+        }
+
+        private static Keys GetToggleKey(string raw)
+        {
+            if (!_hasCachedToggleKey || !string.Equals(raw, _cachedToggleKeyRaw, StringComparison.Ordinal))
+            {
+                _cachedToggleKeyRaw = raw;
+                _cachedToggleKey = ParseKey(raw, Keys.O);
+                _hasCachedToggleKey = true;
+            }
+            return _cachedToggleKey;
+        }
+
+        private static bool GetPigSkin(string raw)
+        {
+            if (!_hasCachedPigSkin || !string.Equals(raw, _cachedPigSkinRaw, StringComparison.Ordinal))
+            {
+                _cachedPigSkinRaw = raw;
+                _cachedPigSkin = ParseBool(raw, true);
+                _hasCachedPigSkin = true;
+            }
+            return _cachedPigSkin;
+        }
+
+        private static float GetSpeedMultiplier(string raw)
+        {
+            if (!_hasCachedSpeed || !string.Equals(raw, _cachedSpeedRaw, StringComparison.Ordinal))
+            {
+                _cachedSpeedRaw = raw;
+                _cachedSpeed = ParseFloat(raw, 1.35f);
+                _hasCachedSpeed = true;
+            }
+            return _cachedSpeed;
         }
 
         private static bool IsKeyDown(Keys key)

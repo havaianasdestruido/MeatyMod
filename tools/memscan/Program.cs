@@ -275,6 +275,12 @@ internal static class Program
     {
         const ulong maxAddress = 0x7FFFFFFFFFFF;
         var mbiSize = Marshal.SizeOf<NativeMethods.MEMORY_BASIC_INFORMATION>();
+        var lpsUtf16 = BuildLpsTable(markerUtf16);
+        var lpsUtf8 = BuildLpsTable(markerUtf8);
+        var carryLen = Math.Max(0, Math.Max(markerUtf16.Length, markerUtf8.Length) - 1);
+        var carry = new byte[carryLen];
+        var chunk = new byte[ChunkSize];
+        var combined = new byte[ChunkSize + carryLen];
         ulong address = 0;
 
         while (address < maxAddress)
@@ -300,7 +306,21 @@ internal static class Program
             if (isCommit && !noAccess && !guard)
             {
                 stats.RegionsScanned++;
-                ReadAndScanRegion(hProcess, (ulong)mbi.BaseAddress.ToInt64(), regionSize, markerUtf16, markerUtf8, maxDumpHits, dumpHits, stats);
+                ReadAndScanRegion(
+                    hProcess,
+                    (ulong)mbi.BaseAddress.ToInt64(),
+                    regionSize,
+                    markerUtf16,
+                    lpsUtf16,
+                    markerUtf8,
+                    lpsUtf8,
+                    carry,
+                    carryLen,
+                    chunk,
+                    combined,
+                    maxDumpHits,
+                    dumpHits,
+                    stats);
             }
 
             var next = address + regionSize;
@@ -318,16 +338,18 @@ internal static class Program
         ulong regionBase,
         ulong regionSize,
         byte[] markerUtf16,
+        int[] lpsUtf16,
         byte[] markerUtf8,
+        int[] lpsUtf8,
+        byte[] carry,
+        int carryLen,
+        byte[] chunk,
+        byte[] combined,
         int maxDumpHits,
         List<MemoryHit> dumpHits,
         ScanStats stats)
     {
-        var carryLen = Math.Max(markerUtf16.Length, markerUtf8.Length) - 1;
-        var carry = new byte[carryLen];
         var carryCount = 0;
-        var chunk = new byte[ChunkSize];
-        var combined = new byte[ChunkSize + carryLen];
         ulong offset = 0;
 
         while (offset < regionSize)
@@ -357,8 +379,8 @@ internal static class Program
             Buffer.BlockCopy(chunk, 0, combined, carryCount, toRead);
             var combinedLen = carryCount + toRead;
 
-            ScanCombined(combined, combinedLen, carryCount, regionBase, offset, markerUtf16, "UTF-16LE", maxDumpHits, dumpHits, stats);
-            ScanCombined(combined, combinedLen, carryCount, regionBase, offset, markerUtf8, "UTF-8", maxDumpHits, dumpHits, stats);
+            ScanCombined(combined, combinedLen, carryCount, regionBase, offset, markerUtf16, lpsUtf16, "UTF-16LE", maxDumpHits, dumpHits, stats);
+            ScanCombined(combined, combinedLen, carryCount, regionBase, offset, markerUtf8, lpsUtf8, "UTF-8", maxDumpHits, dumpHits, stats);
 
             var newCarryCount = Math.Min(carryLen, combinedLen);
             if (newCarryCount > 0)
@@ -378,6 +400,7 @@ internal static class Program
         ulong regionBase,
         ulong regionOffset,
         byte[] needle,
+        int[] lps,
         string encoding,
         int maxDumpHits,
         List<MemoryHit> dumpHits,
@@ -386,7 +409,7 @@ internal static class Program
         var idx = 0;
         while (true)
         {
-            idx = IndexOf(combined, needle, idx, combinedLen);
+            idx = IndexOf(combined, needle, lps, idx, combinedLen);
             if (idx < 0)
             {
                 break;
@@ -404,32 +427,93 @@ internal static class Program
         }
     }
 
-    private static int IndexOf(byte[] haystack, byte[] needle, int start, int end)
+    private static int[] BuildLpsTable(byte[] needle)
     {
-        if (needle.Length == 0 || start > end - needle.Length)
+        if (needle.Length == 0)
+        {
+            return Array.Empty<int>();
+        }
+
+        var lps = new int[needle.Length];
+        var len = 0;
+        for (var i = 1; i < needle.Length;)
+        {
+            if (needle[i] == needle[len])
+            {
+                len++;
+                lps[i] = len;
+                i++;
+            }
+            else if (len > 0)
+            {
+                len = lps[len - 1];
+            }
+            else
+            {
+                lps[i] = 0;
+                i++;
+            }
+        }
+
+        return lps;
+    }
+
+    // SIMD-accelerated KMP search: O(n + m) worst-case while skipping non-matching spans via Span.IndexOf.
+    private static int IndexOf(byte[] haystack, byte[] needle, int[] lps, int start, int end)
+    {
+        var needleLen = needle.Length;
+        if (needleLen == 0 || start > end - needleLen)
         {
             return -1;
         }
 
         var first = needle[0];
-        var maxStart = end - needle.Length;
-        for (var i = Array.IndexOf(haystack, first, start, end - start);
-             i >= 0 && i <= maxStart;
-             i = Array.IndexOf(haystack, first, i + 1, end - i - 1))
+        var maxStart = end - needleLen;
+        var i = start;
+        var j = 0;
+
+        while (i < end)
         {
-            var match = true;
-            for (var j = 1; j < needle.Length; j++)
+            if (j == 0)
             {
-                if (haystack[i + j] != needle[j])
+                if (i > maxStart)
                 {
-                    match = false;
-                    break;
+                    return -1;
                 }
+
+                var offset = haystack.AsSpan(i, (maxStart - i) + 1).IndexOf(first);
+                if (offset < 0)
+                {
+                    return -1;
+                }
+
+                i += offset;
+                if (needleLen == 1)
+                {
+                    return i;
+                }
+
+                i++;
+                j = 1;
+                continue;
             }
 
-            if (match)
+            if (haystack[i] == needle[j])
             {
-                return i;
+                i++;
+                j++;
+                if (j == needleLen)
+                {
+                    return i - needleLen;
+                }
+            }
+            else
+            {
+                j = lps[j - 1];
+                if (i - j > maxStart)
+                {
+                    return -1;
+                }
             }
         }
 
